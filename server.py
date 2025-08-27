@@ -263,17 +263,22 @@ async def handle_message(call_id):
                 }
 
                 await send_session_update(call_session)
-                receive_task = asyncio.create_task(
-                    receive_from_plivo(call_session)
+
+                plivo_task = asyncio.create_task(receive_from_plivo(call_session))
+                deepgram_task = asyncio.create_task(read_from_deepgram(call_session))
+
+                done, pending = await asyncio.wait(
+                    {plivo_task, deepgram_task},
+                    return_when=asyncio.FIRST_EXCEPTION
                 )
 
-                try:
-                    async for message in deepgram_ws:
-                        await receive_from_deepgram(message, call_session)
-                except Exception as inner_e:
-                    print(f"Inner websocket error for call {call_id}: {inner_e}")
-                
-                await receive_task
+                for task in pending:
+                    task.cancel()
+                for task in done:
+                    try:
+                        task.result()
+                    except Exception as inner_e:
+                        print(f"Inner websocket task error for call {call_id}: {inner_e}")
 
         except Exception as e:
             print(f"Error in call {call_id}: {e}")
@@ -364,6 +369,16 @@ async def receive_from_plivo(call_session: CallSession):
 
     except Exception as e:
         print(f"Error in Plivo communication: {e}")
+
+async def read_from_deepgram(call_session: CallSession):
+    deepgram_ws = call_session.websocket_connections['deepgram']
+    try:
+        async for message in deepgram_ws:
+            await receive_from_deepgram(message, call_session)
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:
+        print(f"Error while reading from Deepgram: {e}")
 
 def check_end_call_trigger(message: str) -> bool:
     goodbye_phrases = [
